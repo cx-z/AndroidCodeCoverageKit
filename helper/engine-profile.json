@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "jacoco-0.8.16-asm-bounds-v1",
+  "jacoco_version": "0.8.16",
+  "asm_version": "9.11.1",
+  "memory_bytes": 268435456,
+  "operations": 2000000000,
+  "upstream_core_sha256": "5d2db23c5d698e5645f47f07d1b6019ccd03e15cc933d60d1d4e798ac6bd1f84",
+  "upstream_writer_sha256": "0c735c8e83b08cbc21b4ff6767b576c5048dde8f8d6564c5682e9e05f761ed31",
+  "patched_core_filename": "org.jacoco.core-0.8.16-asm-bounds-v1.jar",
+  "patched_core_sha256": "d1eec31ff85aec2ebf5dcb1dc2f21ae47be1abb7c38cbc1778e68f7c701059e9"
+}

@@ -1,0 +1,32 @@
+// P0 trusted-build control: capture main-source hashes around each real compiler task.
+subprojects { module ->
+    module.afterEvaluate {
+        def androidModule = module.extensions.findByName('android')
+        def roots = androidModule ? androidModule.sourceSets.main.java.srcDirs :
+            module.extensions.findByName('sourceSets')?.main?.java?.srcDirs
+        if (!roots) return
+        module.tasks.matching { task ->
+            task.name.startsWith('compile') &&
+                (task.name.endsWith('Kotlin') || task.name.endsWith('JavaWithJavac') || task.name == 'compileJava')
+        }.configureEach { task ->
+            def hashes = {
+                def result = new TreeMap<String, String>()
+                roots.each { root ->
+                    module.fileTree(root).matching { include '**/*.kt', '**/*.java' }.each { source ->
+                        result[source.absolutePath] = java.security.MessageDigest.getInstance('SHA-256')
+                            .digest(source.bytes).encodeHex().toString()
+                    }
+                }
+                result
+            }
+            task.doFirst { task.extensions.extraProperties.set('p0BeforeSources', hashes()) }
+            task.doLast {
+                def before = task.extensions.extraProperties.get('p0BeforeSources')
+                if (before != hashes()) throw new GradleException('P0 source changed during compilation')
+                def file = module.layout.buildDirectory.file("p0/source-digests/${task.name}.json").get().asFile
+                file.parentFile.mkdirs()
+                file.text = groovy.json.JsonOutput.toJson(before)
+            }
+        }
+    }
+}

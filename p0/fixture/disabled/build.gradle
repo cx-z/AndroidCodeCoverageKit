@@ -1,0 +1,8 @@
+plugins { id 'com.android.library' }
+android {
+    namespace 'coverage.disabled'
+    compileSdk 35
+    defaultConfig { minSdk 23 }
+    buildTypes { debug { enableAndroidTestCoverage false } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}

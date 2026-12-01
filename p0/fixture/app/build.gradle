@@ -1,0 +1,79 @@
+import com.android.build.api.artifact.ScopedArtifact
+import com.android.build.api.variant.ScopedArtifacts
+
+plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+
+android {
+    namespace 'coverage.fixture'
+    compileSdk 35
+    defaultConfig { applicationId 'coverage.fixture.p0'; minSdk 23; targetSdk 35; versionCode 1; versionName '1' }
+    flavorDimensions 'channel'
+    productFlavors { primary { dimension 'channel' }; alternate { dimension 'channel'; applicationIdSuffix '.alternate' } }
+    buildTypes { debug { enableAndroidTestCoverage true } }
+    testCoverage { jacocoVersion '0.8.16' }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    kotlinOptions { jvmTarget = '1.8' }
+}
+dependencies {
+    implementation project(':enabled')
+    implementation project(':disabled')
+    implementation project(':external')
+    implementation 'org.jacoco:org.jacoco.agent:0.8.16:runtime'
+}
+
+/** Read public class artifacts without transforming the stream or guessing intermediates. */
+abstract class ArchiveClasses extends DefaultTask {
+    @InputFiles abstract ListProperty<RegularFile> getJars()
+    @InputFiles abstract ListProperty<Directory> getDirectories()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+
+    @TaskAction void archive() {
+        project.sync {
+            into destination
+            directories.get().each { from(it) }
+            jars.get().each { from(project.zipTree(it)) }
+            include '**/*.class'
+            exclude 'META-INF/**', 'module-info.class', 'org/jacoco/**'
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+        }
+    }
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    // All packaged modules use AGP instrumentation; module-local false is not an exclusion.
+    def archive = tasks.register("archive${variant.name.capitalize()}Classes", ArchiveClasses) {
+        destination.set(layout.buildDirectory.dir("p0/${variant.name}/classes"))
+    }
+    variant.artifacts.forScope(ScopedArtifacts.Scope.ALL).use(archive).toGet(
+        ScopedArtifact.CLASSES.INSTANCE, { it.jars }, { it.directories })
+    tasks.register("report${variant.name.capitalize()}Classes", Sync) {
+        dependsOn archive
+        from archive.flatMap { it.destination }
+        into layout.buildDirectory.dir("p0/${variant.name}/report-classes")
+        duplicatesStrategy = DuplicatesStrategy.FAIL
+    }
+    tasks.register("inventory${variant.name.capitalize()}") {
+        dependsOn "report${variant.name.capitalize()}Classes"
+        doLast {
+            def modulePaths = variant.runtimeConfiguration.incoming.resolutionResult.allComponents
+                .findAll { it.id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier }
+                .collect { it.id.projectPath }.toSet()
+            modulePaths.add(project.path)
+            def modules = modulePaths.sort().collect { rootProject.project(it) }.collect { module ->
+                def androidModule = module.extensions.findByName('android')
+                def suffix = module == project ? variant.name.capitalize() : 'Debug'
+                def javaTask = module.tasks.findByName(androidModule ? "compile${suffix}JavaWithJavac" : 'compileJava')
+                def kotlinTask = module.tasks.findByName("compile${suffix}Kotlin")
+                def roots = androidModule ? androidModule.sourceSets.main.java.srcDirs : module.sourceSets.main.java.srcDirs
+                [module_id: module.path, source_root_id: module.name,
+                 sources: roots.collect { it.absolutePath },
+                 source_digests: [javaTask, kotlinTask].findAll { it != null }.collect {
+                     module.layout.buildDirectory.file("p0/source-digests/${it.name}.json").get().asFile
+                 }.findAll { it.exists() }.collect { new groovy.json.JsonSlurper().parse(it) },
+                 classes: [javaTask, kotlinTask].findAll { it != null }.collect { it.destinationDirectory.get().asFile.absolutePath }]
+            }
+            def output = layout.buildDirectory.file("p0/${variant.name}/module-inputs.json").get().asFile
+            output.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(
+                [schema: 1, variant: variant.name, modules: modules]))
+        }
+    }
+}

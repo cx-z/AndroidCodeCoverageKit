@@ -1,0 +1,2 @@
+-keep class platform.coverage.runtime.CoverageRuntime { public *; }
+-keep class org.jacoco.agent.rt.** { *; }

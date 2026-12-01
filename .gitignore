@@ -1,0 +1,13 @@
+**/build/
+**/.gradle/
+**/.kotlin/
+**/local.properties
+*.apk
+*.exec
+*.keystore
+*.jks
+*.sqlite3*
+*.log
+.DS_Store
+**/__pycache__/
+*.py[cod]

@@ -1,0 +1,53 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.*
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.*
+
+abstract class P0HostArchive extends DefaultTask {
+    @InputFiles abstract ListProperty<RegularFile> getJars()
+    @InputFiles abstract ListProperty<Directory> getDirectories()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+    @TaskAction void archive() {
+        project.sync {
+            into destination
+            directories.get().each { from(it) }
+            jars.get().each { from(project.zipTree(it)) }
+            include '**/*.class'
+            exclude 'META-INF/**', 'module-info.class', 'org/jacoco/**'
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+        }
+    }
+}
+gradle.beforeProject { p ->
+    p.plugins.withId('com.android.application') {
+        def components = p.extensions.getByName('androidComponents')
+        components.finalizeDsl { android ->
+            android.buildTypes.getByName('debug').enableAndroidTestCoverage = true
+            android.testCoverage.jacocoVersion = '0.8.16'
+        }
+        p.dependencies.add('debugImplementation', 'org.jacoco:org.jacoco.agent:0.8.16:runtime')
+        components.onVariants(components.selector().withBuildType('debug')) { variant ->
+            if (variant.name != 'mainlandapkDebug') return
+            def loader = p.plugins.findPlugin('com.android.application').class.classLoader
+            def scope = loader.loadClass('com.android.build.api.variant.ScopedArtifacts$Scope').enumConstants.find { it.name() == 'ALL' }
+            def artifact = loader.loadClass('com.android.build.api.artifact.ScopedArtifact$CLASSES').getField('INSTANCE').get(null)
+            def archive = p.tasks.register('archiveP0CoverageClasses', P0HostArchive) {
+                destination.set(p.layout.dir(p.provider { new File('/private/tmp/android-p0-host/classes') }))
+            }
+            variant.artifacts.forScope(scope).use(archive).toGet(artifact, { it.jars }, { it.directories })
+            p.tasks.register('auditP0CoveragePipeline') {
+                dependsOn archive, 'jacocoMainlandapkDebug', 'dexBuilderMainlandapkDebug'
+                doLast {
+                    def records = ['archiveP0CoverageClasses', 'jacocoMainlandapkDebug', 'dexBuilderMainlandapkDebug'].collect { name ->
+                        def task = p.tasks.getByName(name)
+                        [task: task.path,
+                         dependencies: task.taskDependencies.getDependencies(task).collect { it.path }.sort(),
+                         outputs: task.outputs.files.files.collect { it.absolutePath }.sort()]
+                    }
+                    new File('/private/tmp/android-p0-host/pipeline.json').text =
+                        groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(records))
+                }
+            }
+        }
+    }
+}

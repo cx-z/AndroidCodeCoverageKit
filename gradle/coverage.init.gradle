@@ -1,0 +1,276 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.*
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.*
+
+/** Freeze the public post-host-transform/pre-JaCoCo stream without modifying it. */
+abstract class CoverageArchive extends DefaultTask {
+    @InputFiles abstract ListProperty<RegularFile> getJars()
+    @InputFiles abstract ListProperty<Directory> getDirectories()
+    @Input abstract org.gradle.api.provider.Property<String> getBuildIdentity()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+
+    @TaskAction void archive() {
+        project.sync {
+            into destination
+            directories.get().each { from(it) }
+            jars.get().each { from(project.zipTree(it)) }
+            include '**/*.class'
+            exclude 'META-INF/**', 'module-info.class', 'org/jacoco/agent/rt/**'
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+        }
+    }
+}
+
+/** Metadata is a variant-scoped generated asset; packaging credentials never enter it. */
+abstract class CoverageAssets extends DefaultTask {
+    @InputFile abstract RegularFileProperty getMetadata()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+
+    @TaskAction void generate() {
+        project.delete(destination)
+        def target = new File(destination.get().asFile, 'coverage/build.json')
+        target.parentFile.mkdirs()
+        target.bytes = metadata.get().asFile.bytes
+    }
+}
+
+def contextPath = System.getProperty('coverage.context')
+if (!contextPath) throw new GradleException('Coverage Debug requires a prepared coverage.context')
+def contextFile = new File(contextPath)
+def context = new JsonSlurper().parse(contextFile)
+def output = contextFile.parentFile
+def compilerRecords = Collections.synchronizedMap(new TreeMap())
+def generatorRecords = Collections.synchronizedMap(new TreeMap())
+def libraryArtifacts = Collections.synchronizedMap(new TreeMap())
+def sha = { byte[] raw -> java.security.MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString() }
+def engineHome = new File(System.getProperty('coverage.engine.home') ?: '')
+def engineFile = new File(engineHome,'engine.json')
+if (!engineFile.isFile() || sha(engineFile.bytes) != System.getProperty('coverage.engine.manifest.sha256'))
+    throw new GradleException('Verified engine installation is required')
+def engine = new JsonSlurper().parse(engineFile)
+if (engine.profile != context.engine_profile) throw new GradleException('Prepared engine profile differs')
+// The helper's dataflow analyzer is not part of AGP's native instrumentation classpath.
+def instrumenterAsm = ['asm-9.11.1.jar','asm-commons-9.11.1.jar','asm-tree-9.11.1.jar']
+def engineClasspath = engine.jars.findAll { name,value -> name == engine.profile.patched_core_filename || instrumenterAsm.contains(name) }
+if (engineClasspath.size() != 4 || engineClasspath[engine.profile.patched_core_filename] != engine.profile.patched_core_sha256)
+    throw new GradleException('Engine dependency identity differs')
+engineClasspath.each { name,expected ->
+    if (sha(new File(engineHome,'lib/'+name).bytes) != expected) throw new GradleException('Engine classpath bytes changed')
+}
+def gitIdentity = { directory ->
+    def read = { List<String> arguments ->
+        def process = new ProcessBuilder(['git','-C',directory.absolutePath] + arguments).start()
+        def raw = process.inputStream.text.trim()
+        if (process.waitFor() != 0) throw new GradleException('Compiler module has no readable fixed Git identity')
+        raw
+    }
+    [root:read(['rev-parse','--show-toplevel']),commit:read(['rev-parse','HEAD'])]
+}
+
+gradle.beforeProject { p ->
+    if (p.rootProject.projectDir.canonicalFile != new File(context.repository.root).canonicalFile) return
+    p.afterEvaluate {
+        p.tasks.matching { task ->
+            task.name.startsWith('generate') || task.name.startsWith('ksp') ||
+                task.name.startsWith('kapt') || task.name.startsWith('dataBinding')
+        }.configureEach { task ->
+            def inputDigest = {
+                def values = task.inputs.files.asFileTree.files.findAll { it.isFile() }.sort { it.absolutePath }.collect {
+                    [name: it.name, sha256: sha(it.bytes)]
+                }
+                sha(JsonOutput.toJson(values).bytes)
+            }
+            task.doFirst { task.extensions.extraProperties.set('coverageGeneratorInput', inputDigest()) }
+            task.doLast {
+                def sources = task.outputs.files.asFileTree.matching { include '**/*.kt', '**/*.java' }.files
+                    .collectEntries { [(it.absolutePath): sha(it.bytes)] }
+                if (!sources.isEmpty()) generatorRecords[task.path] = [module_id:p.path, task:task.path,
+                    inputs_sha256:task.extensions.extraProperties.get('coverageGeneratorInput'), outputs:sources]
+            }
+        }
+        p.tasks.matching { task ->
+            task.name.startsWith('compile') && (task.name.endsWith('Kotlin') ||
+                task.name.endsWith('JavaWithJavac') || task.name == 'compileJava')
+        }.configureEach { task ->
+            // A fresh identity must execute real compilers; never attach current
+            // source text to a previous cache entry's classes.
+            task.inputs.property('coverageBuildIdentity', context.metadata.build_id)
+            task.outputs.upToDateWhen { false }
+            task.outputs.cacheIf { false }
+            def snapshot = {
+                def files = task.inputs.files.asFileTree.matching { include '**/*.kt', '**/*.java' }.files
+                files.sort { it.absolutePath }.collectEntries { [(it.absolutePath): sha(it.bytes)] }
+            }
+            task.doFirst {
+                task.extensions.extraProperties.set('coverageSourcesBefore', snapshot())
+                task.extensions.extraProperties.set('coverageGitBefore', gitIdentity(p.projectDir))
+                def inputs = task.inputs.files.asFileTree.files.findAll { it.isFile() }.sort { it.absolutePath }
+                    .collect { [name:it.name,sha256:sha(it.bytes)] }
+                task.extensions.extraProperties.set('coverageCompilerInputs',sha(JsonOutput.toJson(inputs).bytes))
+            }
+            task.doLast {
+                def before = task.extensions.extraProperties.get('coverageSourcesBefore')
+                if (before != snapshot()) throw new GradleException('Coverage source changed during compilation')
+                if (!task.hasProperty('destinationDirectory')) throw new GradleException('Unsupported compiler output API')
+                def gitBefore = task.extensions.extraProperties.get('coverageGitBefore')
+                if (gitBefore != gitIdentity(p.projectDir)) throw new GradleException('Compiler Git identity changed')
+                if (task instanceof org.gradle.api.tasks.compile.JavaCompile && task.options.generatedSourceOutputDirectory.isPresent()) {
+                    def generated = p.fileTree(task.options.generatedSourceOutputDirectory).matching { include '**/*.java' }.files
+                        .collectEntries { [(it.absolutePath):sha(it.bytes)] }
+                    if (!generated.isEmpty()) {
+                        generatorRecords[task.path] = [module_id:p.path,task:task.path,
+                            inputs_sha256:task.extensions.extraProperties.get('coverageCompilerInputs'),outputs:generated]
+                        before.putAll(generated)
+                    }
+                }
+                def frozen = new File(output,'compiler-outputs/'+sha(task.path.bytes))
+                p.sync { from task.destinationDirectory; into frozen; include '**/*.class' }
+                def classHashes = p.fileTree(frozen).matching { include '**/*.class' }.files.collectEntries {
+                    [(frozen.toPath().relativize(it.toPath()).toString().replace('\\','/')):sha(it.bytes)]
+                }
+                compilerRecords[task.path] = [module_id: p.path, sources: before,
+                    git:gitBefore,
+                    class_sha256:classHashes,directory:frozen.absolutePath]
+            }
+        }
+    }
+    p.plugins.withId('com.android.library') {
+        def components = p.extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all()) { variant ->
+            def loader = p.plugins.findPlugin('com.android.library').class.classLoader
+            def aar = loader.loadClass('com.android.build.api.artifact.SingleArtifact$AAR').getField('INSTANCE').get(null)
+            libraryArtifacts[p.path+'|'+variant.name] = [module_id:p.path,variant:variant.name,
+                buildType:variant.buildType,flavors:variant.productFlavors.collectEntries { [(it.first):it.second] },
+                artifact:variant.artifacts.get(aar)]
+        }
+    }
+    p.plugins.withId('com.android.application') {
+        if (p.path != context.app_project) return
+        // AGP 8.10.1 obtains both native task and dependency-transform
+        // instrumenters from this configuration. Replace only tooling core;
+        // packaged modules and the APK runtime dependency are untouched.
+        p.configurations.configureEach { configuration ->
+            if (configuration.name == 'androidJacocoAnt') {
+                configuration.exclude(group:'org.jacoco',module:'org.jacoco.core')
+                p.dependencies.add(configuration.name,p.files(engineClasspath.keySet().collect { new File(engineHome,'lib/'+it) }))
+            }
+        }
+        def components = p.extensions.getByName('androidComponents')
+        components.finalizeDsl { android ->
+            def debug = android.buildTypes.getByName('debug')
+            if (debug.minifyEnabled || debug.shrinkResources) throw new GradleException('Coverage requires non-minified Debug')
+            debug.enableAndroidTestCoverage = true
+            android.testCoverage.jacocoVersion = '0.8.16'
+        }
+        p.dependencies.add('debugImplementation', 'org.jacoco:org.jacoco.agent:0.8.16:runtime')
+        def runtimeAar = System.getProperty('coverage.runtime.aar')
+        if (runtimeAar) p.dependencies.add('debugImplementation', p.files(runtimeAar))
+        components.onVariants(components.selector().withBuildType('debug')) { variant ->
+            if (variant.name != context.metadata.variant) return
+            if (variant.buildType != 'debug') throw new GradleException('Coverage is Debug-only')
+            def loader = p.plugins.findPlugin('com.android.application').class.classLoader
+            def scope = loader.loadClass('com.android.build.api.variant.ScopedArtifacts$Scope').enumConstants.find { it.name() == 'ALL' }
+            def classes = loader.loadClass('com.android.build.api.artifact.ScopedArtifact$CLASSES').getField('INSTANCE').get(null)
+            def apk = loader.loadClass('com.android.build.api.artifact.SingleArtifact$APK').getField('INSTANCE').get(null)
+            def archive = p.tasks.register('coverageArchive', CoverageArchive) {
+                buildIdentity.set(context.metadata.build_id)
+                destination.set(new File(output, 'classes'))
+            }
+            variant.artifacts.forScope(scope).use(archive).toGet(classes, { it.jars }, { it.directories })
+            def assets = p.tasks.register('coverageAssets', CoverageAssets) {
+                metadata.set(new File(output, 'metadata.json'))
+                destination.set(p.layout.buildDirectory.dir('coverage/' + context.metadata.build_id + '/assets'))
+            }
+            variant.sources.assets.addGeneratedSourceDirectory(assets, { it.destination })
+            def apkDirectory = variant.artifacts.get(apk)
+            def artifactLoader = variant.artifacts.getBuiltArtifactsLoader()
+            def externalArtifacts = variant.runtimeConfiguration.incoming.artifactView {
+                componentFilter { component ->
+                    if (!(component instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier)) return true
+                    def module = rootProject.findProject(component.projectPath)
+                    module != null && module.extensions.findByName('android') == null
+                }
+            }
+            def projectOrigins = {
+                variant.runtimeConfiguration.incoming.resolutionResult.allComponents.findAll {
+                    it.id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier && it.id.projectPath != p.path
+                }.collectMany { component ->
+                    def available = libraryArtifacts.values().findAll { it.module_id == component.id.projectPath }
+                    if (available.isEmpty()) return [] // A JVM project has no Android AAR.
+                    def resolvedVariants = component.variants.findAll { resolved ->
+                        resolved.attributes.keySet().any { it.name == 'org.gradle.usage' && resolved.attributes.getAttribute(it).toString() == 'java-runtime' }
+                    }
+                    def matching = available.findAll { candidate ->
+                        resolvedVariants.any { selectedVariant ->
+                            def attrs = selectedVariant.attributes.keySet().collectEntries { [(it.name):selectedVariant.attributes.getAttribute(it).toString()] }
+                            attrs['com.android.build.api.attributes.BuildTypeAttr'] == candidate.buildType &&
+                                candidate.flavors.every { dimension,value -> attrs['com.android.build.api.attributes.ProductFlavor:'+dimension] == value }
+                        }
+                    }
+                    if (matching.size() != 1) throw new GradleException('Selected library variant identity is ambiguous: '+component.id.projectPath)
+                    matching
+                }
+            }
+            p.tasks.register('coverageExport') {
+                dependsOn archive, apkDirectory
+                doLast {
+                    def built = artifactLoader.load(apkDirectory.get())
+                    if (built == null || built.elements.size() != 1) throw new GradleException('Coverage requires one APK')
+                    def element = built.elements.first()
+                    if (built.applicationId != context.metadata.application_id ||
+                        element.versionCode != context.metadata.version_code ||
+                        element.versionName != context.metadata.version_name) throw new GradleException('Prepared package identity differs from variant')
+                    def selectedModules = variant.runtimeConfiguration.incoming.resolutionResult.allComponents
+                        .findAll { it.id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier }
+                        .collect { it.id.projectPath }.toSet()
+                    selectedModules.add(p.path)
+                    def selectedAars = projectOrigins()
+                    def inventory = [schema_version: 1, build_id: context.metadata.build_id,
+                        engine_manifest_sha256:sha(engineFile.bytes),
+                        variant: variant.name, apk: element.outputFile,
+                        compilers: compilerRecords.values().findAll { selectedModules.contains(it.module_id) },
+                        generators: generatorRecords.values().findAll { selectedModules.contains(it.module_id) },
+                        modules: rootProject.allprojects.findAll { selectedModules.contains(it.path) }.collect { module ->
+                            def android = module.extensions.findByName('android')
+                            [module_id:module.path, directory:module.projectDir.absolutePath,
+                             build_directory:module.layout.buildDirectory.get().asFile.absolutePath,
+                             variant:module == p ? variant.name : (selectedAars.find { it.module_id == module.path }?.variant ?: 'main'),
+                             kind:android != null || module.extensions.findByName('sourceSets') != null ? 'source' : 'precompiled',
+                             namespace:android == null ? null : android.namespace]
+                        },
+                        artifacts: externalArtifacts.artifacts.artifacts.collect { artifact ->
+                            [component:artifact.id.componentIdentifier.displayName,
+                             project:artifact.id.componentIdentifier instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier &&
+                                rootProject.findProject(artifact.id.componentIdentifier.projectPath).extensions.findByName('sourceSets') != null ? artifact.id.componentIdentifier.projectPath : null,
+                             file:artifact.file.absolutePath,sha256:sha(artifact.file.bytes)]
+                        } + selectedAars.collect { origin ->
+                            def file = origin.artifact.get().asFile
+                            [component:'project:'+origin.module_id+':'+origin.variant,project:origin.module_id,file:file.absolutePath,sha256:sha(file.bytes)]
+                        },
+                        toolchain: [agp:loader.loadClass('com.android.Version').getField('ANDROID_GRADLE_PLUGIN_VERSION').get(null),
+                            gradle:p.gradle.gradleVersion, jdk:System.getProperty('java.specification.version'),
+                            kotlin:p.plugins.findPlugin('kotlin-android').class.classLoader.loadClass('org.jetbrains.kotlin.config.KotlinCompilerVersion').getField('VERSION').get(null)],
+                        plugins: p.plugins.collect { plugin ->
+                            def location = plugin.class.protectionDomain?.codeSource?.location
+                            def file = location == null ? null : new File(location.toURI())
+                            [type:plugin.class.name, filename:file?.name, sha256:file?.isFile() ? sha(file.bytes) : null]
+                        }.plus([[type:'coverage-engine-profile:'+engine.profile.id,filename:engine.profile.patched_core_filename,sha256:engine.profile.patched_core_sha256],
+                            [type:'coverage-engine-installation:'+engine.profile.id,filename:'engine.json',sha256:sha(engineFile.bytes)]]).sort { it.type },
+                        components: variant.runtimeConfiguration.incoming.resolutionResult.allComponents.collect {
+                            [id: it.id.displayName, project: it.id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier ? it.id.projectPath : null]
+                        }]
+                    new File(output, 'gradle-inputs.json').text = JsonOutput.toJson(inventory)
+                }
+            }
+            // Resolve project AAR artifacts through Gradle's public dependency
+            // API so origin inventory never depends on private intermediates paths.
+            p.tasks.named('coverageExport') {
+                inputs.files(externalArtifacts.files)
+                dependsOn { projectOrigins().collect { it.artifact } }
+            }
+        }
+    }
+}

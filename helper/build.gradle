@@ -1,0 +1,50 @@
+plugins { id 'application' }
+application { mainClass = 'platform.coverage.ClassInventory' }
+dependencies {
+    implementation 'org.jacoco:org.jacoco.core:0.8.16'
+    implementation 'org.jacoco:org.jacoco.report:0.8.16'
+    implementation 'org.ow2.asm:asm-analysis:9.11.1'
+}
+dependencyLocking { lockAllConfigurations() }
+
+def profileFile = file('engine-profile.json')
+def profile = new groovy.json.JsonSlurper().parse(profileFile)
+def profiledCore = layout.buildDirectory.file('engine-profile/'+profile.patched_core_filename)
+tasks.register('prepareEngineProfile',JavaExec) {
+    dependsOn tasks.named('classes')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'platform.coverage.EngineBudgetPatch'
+    inputs.file(profileFile)
+    outputs.file(profiledCore)
+    doFirst {
+        def upstream = configurations.runtimeClasspath.files.find { it.name == 'org.jacoco.core-0.8.16.jar' }
+        if (upstream == null) throw new GradleException('Pinned upstream core is unavailable')
+        args upstream.absolutePath,profiledCore.get().asFile.absolutePath
+    }
+}
+
+// Bind the installed helper to maintained source and exact dependency bytes.
+tasks.named('installDist') {
+    dependsOn tasks.named('prepareEngineProfile')
+    doLast {
+        def sha = { byte[] raw -> java.security.MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString() }
+        def derived = profiledCore.get().asFile
+        if (sha(derived.bytes) != profile.patched_core_sha256) throw new GradleException('Derived core SHA differs')
+        def home = layout.buildDirectory.dir('install/android-coverage-helper').get().asFile
+        def upstream = new File(home,'lib/org.jacoco.core-0.8.16.jar')
+        if (sha(upstream.bytes) != profile.upstream_core_sha256) throw new GradleException('Upstream core SHA differs')
+        copy { from upstream; into new File(home,'upstream') }
+        // This is our generated installation, never the Gradle dependency cache.
+        if (!upstream.delete()) throw new GradleException('Unable to isolate upstream core')
+        copy { from derived; into new File(home,'lib') }
+        def sources = fileTree('src/main/java').files.sort { it.path }.collectEntries {
+            [(project.relativePath(it)): sha(it.bytes)]
+        }
+        ['build.gradle','gradle.lockfile','gradle/verification-metadata.xml','engine-profile.json'].each { sources[it] = sha(file(it).bytes) }
+        def jars = fileTree(layout.buildDirectory.dir('install/android-coverage-helper/lib')).files.sort { it.name }.collectEntries {
+            [(it.name): sha(it.bytes)]
+        }
+        def target = layout.buildDirectory.file('install/android-coverage-helper/engine.json').get().asFile
+        target.text = groovy.json.JsonOutput.toJson([schema_version:1,jacoco_version:'0.8.16',profile:profile,sources:sources,jars:jars])
+    }
+}

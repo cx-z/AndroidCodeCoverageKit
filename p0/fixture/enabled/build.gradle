@@ -1,0 +1,10 @@
+plugins { id 'com.android.library'; id 'org.jetbrains.kotlin.android' }
+android {
+    namespace 'coverage.enabled'
+    compileSdk 35
+    defaultConfig { minSdk 23 }
+    buildTypes { debug { enableAndroidTestCoverage false } }
+    testCoverage { jacocoVersion '0.8.16' }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    kotlinOptions { jvmTarget = '1.8' }
+}
