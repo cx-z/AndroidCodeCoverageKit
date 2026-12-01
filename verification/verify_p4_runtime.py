@@ -88,7 +88,7 @@ def verify(args):
           managed_bytes_before=sum(v['size'] for v in before.values()),
           managed_bytes_after=sum(v['size'] for v in after.values()),
           original_files_preserved=all(after.get(k)==v for k,v in before.items()),
-          method_structure_bytes=sum(v['size'] for k,v in after.items() if k.endswith('method-structure.tsv')),
+          method_structure_bytes=sum(v['size'] for k,v in after.items() if k.endswith(('method-structure.tsv','method-structure.tsv.gz'))),
           cleanup_preserved_android=True))
     print((output / "evidence.json").read_text(), flush=True)
     return process.returncode
