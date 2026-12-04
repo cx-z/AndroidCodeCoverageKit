@@ -15,8 +15,9 @@ The helper alone emits engine intermediates. The server's separate
 `ioscoverage/analysis/android` owner validates same-Build inputs and original
 artifacts, applies fixed AGP exclusions and exact source-root/SMAP bindings,
 aggregates all contributors before line decisions, computes fixed Git diff and
-publishes fsynced immutable completion. It retains merged.exec, XML, instruction
-rows and full tool/input identities. Partial/unloaded evidence stays red.
+publishes fsynced immutable completion. It retains full tool/input identities and merged.exec. XML/instruction rows are
+private intermediates; the server consumed policy may omit them only after
+normalization/classification freeze complete raw facts. Partial/unloaded evidence stays red.
 
 `installDist` produces engine.json binding source/build inputs and installed jar
 SHA. Operator runtime config names the JDK 21 java and helper_home; the server
@@ -87,3 +88,34 @@ After moving a kit, prepare operator-owned runtime configuration with new absolu
 repository remains required; iOS retains its normal Python/Xcode environment.
 The packager does not deploy services or change global Java/Xcode selections.
 Resource/deployment acceptance and remaining limits belong in platform tasks.
+
+## Controlled graph omission
+
+`SameBuildReport classes output [--analysis-classes file]
+[--skip-method-structure] exec...` accepts each option once before exec inputs.
+Default invocation still extracts and writes the full method structure. The new
+flag omits only `MethodStructure.append` and `method-structure.tsv`; all original
+class/name/ID/probe/session checks (including unselected classes), selection,
+OR merge, XML, method-lines, metadata and merged exec remain identical. Unknown,
+duplicate/incomplete flags or absent exec fail. Output is always this invocation's
+new private directory, never a published fixed object.
+
+Only the server may authorize this mode after full exact fixed-object completion,
+input/role/physical/logical validation and durability sync. Fresh classification
+uses the object's bounded graph stream and this Run's XML/raw; it cannot use old
+classification or recreate a whole plaintext TSV. Absence uses default generation;
+corrupt or partial existing objects reject. Other fixed roles still generate and
+compare. See the server's `docs/android_fixed_storage.md`.
+
+Build a new isolated `installDist` with the locked JDK/Gradle/dependencies. Source,
+jar and `engine.json` identities must agree; the server checks adjacent helper
+source even if its jar has not changed. Deploy or roll back the server, helper
+source and installed manifest/jars as a verified pair under separate operator
+authorization. Never change a production source checkout early or edit a manifest
+to imitate an old installation. Tool changes legitimately require a new first
+object. No JaCoCo/ASM/JDK/Gradle or SDK/APK upgrade is part of this mode.
+
+`verification/verify_method_structure_skip.py --java <java> --helper <installDist>
+--output <new-private-directory>` compiles tiny classes and a test-only observer,
+counts actual append entries and checks default/skip output equality, selection,
+OR and negative exec/option cases without modifying the helper installation.

@@ -33,12 +33,21 @@ public final class SameBuildReport {
         if (Files.exists(output)) throw new IllegalArgumentException("output already exists");
         int profileStart = 2;
         java.util.Set<String> analysisClasses = null;
-        if (args[2].equals("--analysis-classes")) {
-            if (args.length < 5) throw new IllegalArgumentException("analysis selection and exec required");
-            analysisClasses = new java.util.HashSet<>(Files.readAllLines(Paths.get(args[3]),StandardCharsets.UTF_8));
-            if (analysisClasses.isEmpty()) throw new IllegalArgumentException("empty analysis selection");
-            profileStart = 4;
+        boolean skipMethodStructure = false;
+        while (profileStart < args.length && args[profileStart].startsWith("--")) {
+            String option = args[profileStart++];
+            if (option.equals("--analysis-classes") && analysisClasses == null && profileStart < args.length) {
+                analysisClasses = new java.util.HashSet<>(Files.readAllLines(Paths.get(args[profileStart++]),StandardCharsets.UTF_8));
+                if (analysisClasses.isEmpty()) throw new IllegalArgumentException("empty analysis selection");
+            } else if (option.equals("--skip-method-structure") && !skipMethodStructure) {
+                // The server must fully validate its immutable external graph first.
+                // This affects graph extraction only, never exec validation or OR.
+                skipMethodStructure = true;
+            } else {
+                throw new IllegalArgumentException("unknown, duplicate or incomplete option: " + option);
+            }
         }
+        if (profileStart == args.length) throw new IllegalArgumentException("exec required");
         Map<String, byte[]> originals = new TreeMap<>();
         Map<String, long[]> identities = new TreeMap<>();
         StringBuilder metadata = new StringBuilder();
@@ -113,11 +122,13 @@ public final class SameBuildReport {
         Files.createDirectory(output);
         merged.save(output.resolve("merged.exec").toFile(),false);
         Files.write(output.resolve("jacoco.xml"),xml.toByteArray());
-        try (java.io.BufferedWriter structure = Files.newBufferedWriter(output.resolve("method-structure.tsv"),StandardCharsets.UTF_8)) {
-            for (byte[] original : originals.values()) {
-                StringBuilder rowsForClass = new StringBuilder();
-                MethodStructure.append(rowsForClass,original);
-                structure.write(rowsForClass.toString());
+        if (!skipMethodStructure) {
+            try (java.io.BufferedWriter structure = Files.newBufferedWriter(output.resolve("method-structure.tsv"),StandardCharsets.UTF_8)) {
+                for (byte[] original : originals.values()) {
+                    StringBuilder rowsForClass = new StringBuilder();
+                    MethodStructure.append(rowsForClass,original);
+                    structure.write(rowsForClass.toString());
+                }
             }
         }
         Files.write(output.resolve("method-lines.tsv"),rows.toString().getBytes(StandardCharsets.UTF_8));
