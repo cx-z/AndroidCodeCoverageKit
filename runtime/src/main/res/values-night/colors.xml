@@ -1,0 +1,15 @@
+<resources>
+    <color name="coverage_console_background">#000000</color>
+    <color name="coverage_console_surface">#1C1C1E</color>
+    <color name="coverage_console_label">#F2F2F7</color>
+    <color name="coverage_console_secondary_label">#AEAEB2</color>
+    <color name="coverage_console_accent">#0A84FF</color>
+    <color name="coverage_console_accent_dark">#101014</color>
+    <color name="coverage_console_accent_disabled">#183B63</color>
+    <color name="coverage_console_disabled_label">#636366</color>
+    <color name="coverage_console_border">#48484A</color>
+    <color name="coverage_console_ripple">#330A84FF</color>
+    <color name="coverage_console_working">#FFB340</color>
+    <color name="coverage_console_success">#30D158</color>
+    <color name="coverage_console_failure">#FF6961</color>
+</resources>

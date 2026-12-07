@@ -1,0 +1,12 @@
+<resources>
+    <style name="CoverageConsoleTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/coverage_console_accent</item>
+        <item name="android:colorPrimary">@color/coverage_console_accent</item>
+        <item name="android:colorPrimaryDark">@color/coverage_console_accent_dark</item>
+        <item name="android:windowBackground">@color/coverage_console_background</item>
+        <item name="android:colorBackground">@color/coverage_console_background</item>
+        <item name="android:textColorPrimary">@color/coverage_console_label</item>
+        <item name="android:textColorSecondary">@color/coverage_console_secondary_label</item>
+        <item name="android:colorControlActivated">@color/coverage_console_accent</item>
+    </style>
+</resources>

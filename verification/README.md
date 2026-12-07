@@ -1,5 +1,29 @@
 # Android registration and device verification
 
+## Console regression checks
+
+Run `JAVA_HOME=<validated-jdk-21> python3 -m unittest discover -s android_sdk/verification/tests -v`
+from the platform directory. The runtime tests compile the real runtime, queue,
+configuration and transports, substituting only the Android platform APIs and an
+optional agent fixture. They use temporary queue files, real serial executors,
+gzip loopback HTTP and strict receipts. The JSON test dependency is read from the
+Gradle cache or `COVERAGE_TEST_JSON_JAR`. They cover unavailable capture recovery,
+sanitized preparation failures, incremental snapshot/acknowledgement counts and
+the absence of historical receipt reads during intermediate upload callbacks.
+They do not validate Android lifecycle delivery, UI rendering, real JaCoCo output
+or directory fsync/power-loss durability.
+
+`verify_host_upload.py` now follows the host's “代码覆盖率” entry into the SDK
+console. `host_coverage_console.py` locates the upload button and result state in
+the observed, scrollable form, and reads completion without opening old status
+dialogs or navigating back out of the console. Its navigation tests use synthetic
+UI hierarchies, never a phone or service. Before any upload it requires the form
+to show the isolated package default origin and no persisted user override;
+it refuses a different destination instead of changing user configuration.
+The actual host verifier still requires
+the separately authorized isolated host context described below; local tests do
+not substitute for its device/worker acceptance.
+
 `verify_source_classification.py --result <completed-formal-directory> --output
 <new-private-directory>` validates the original completion and replays JVM
 nonmeasurement from frozen source, original line inventory and pinned JaCoCo

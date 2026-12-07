@@ -90,6 +90,34 @@ final class DurableQueue {
         return result;
     }
 
+    /** Tiny owner-confined accumulator for one read-only queue traversal. */
+    static final class Counts {
+        int pending;
+        int uploaded;
+    }
+
+    /** Counts never trigger recovery, receipt re-sync or payload cleanup. */
+    Counts counts() throws Exception {
+        Counts counts = new Counts();
+        count(root, counts);
+        return counts;
+    }
+
+    private void count(File directory, Counts counts) throws Exception {
+        File[] children = directory.listFiles();
+        if (children == null) throw new IllegalStateException("queue enumeration failed");
+        for (File child : children) {
+            if (!child.isDirectory() || child.getName().startsWith(".tmp-")) continue;
+            File receipt = new File(child, "receipt.json");
+            if (new File(child, "envelope.json").exists()) {
+                if (receipt.exists()) {
+                    verifyReceipt(child, load(child), new JSONObject(new String(QueueFiles.read(receipt), StandardCharsets.UTF_8)));
+                    counts.uploaded++;
+                } else counts.pending++;
+            } else count(child, counts);
+        }
+    }
+
     private void collect(File directory, List<File> result) throws Exception {
         File[] children = directory.listFiles();
         if (children == null) throw new IllegalStateException("queue enumeration failed");

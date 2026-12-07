@@ -13,6 +13,7 @@ import time
 PLATFORM = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(PLATFORM/'server'),str(PLATFORM/'android_sdk/build_tool')]
 from device_queue_matrix import Device
+from host_coverage_console import HostCoverageConsole
 from coverage_android.identity import durable_json
 from ioscoverage.runtime import RuntimePaths
 from ioscoverage.storage.analysis_state import AnalysisStateStore
@@ -31,28 +32,22 @@ def verify(args):
         raise AssertionError('normal Activity initialization snapshot is missing')
     with __import__('sqlite3').connect(paths.database) as db:
         if db.execute('SELECT COUNT(*) FROM runs').fetchone()[0]:raise AssertionError('first host acceptance expects no automatic uploads')
-    device.tap('代码覆盖率：状态')
-    status = [n.get('text','') for n in device.ui().iter('node')]
-    if not any('snapshot durable' in t for t in status):raise AssertionError('host SDK status unavailable')
-    device.call('shell','input','keyevent','4')
+    console = HostCoverageConsole(device)
+    console.open(metadata['server_url'])
+    device.wait(lambda: 'snapshot durable' in console.status())
     if args.receipt_types:
         for mode in ('wrong_size_type','wrong_time_type'):
             pending = {k:v for k,v in device.current().items() if v['receipt'] is None}
             identifier = device.fault(mode)
-            device.tap('代码覆盖率：上传已保存数据')
+            console.upload()
             device.wait(lambda:device.events(identifier),60)
-            def idle():
-                device.tap('代码覆盖率：状态')
-                texts = [n.get('text','') for n in device.ui().iter('node')]
-                device.call('shell','input','keyevent','4')
-                return any('durable receipts:' in t and 'retained failures:' in t for t in texts)
-            device.wait(idle,60)
+            device.wait(console.finished,60)
             device.verify_retained(pending)
             if any(v['receipt'] for v in device.current().values()):raise AssertionError('malformed receipt type was acknowledged')
             print('Host SDK retained malformed receipt:',mode,flush=True)
         device.fault('normal')
         original = {k:v for k,v in device.current().items() if v['receipt'] is None}
-    device.tap('代码覆盖率：上传已保存数据')
+    console.upload()
     device.wait(lambda:all(device.current().get(k,{}).get('receipt') for k in original),90)
     def finished():
         value = states.get_state(device.ready['cycle_id'])

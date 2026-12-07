@@ -13,9 +13,14 @@ import org.json.JSONObject;
 /** No timers or automatic networking: invoked only by the user's upload operation. */
 final class RunUploader {
     JSONObject send(JSONObject envelope, byte[] payload) throws Exception {
+        return send(envelope, payload, envelope.getJSONObject("connection").getString("server_url"));
+    }
+
+    /** The batch may override only the destination; the original envelope and token remain unchanged. */
+    JSONObject send(JSONObject envelope, byte[] payload, String serverURL) throws Exception {
         JSONObject metadata = envelope.getJSONObject("metadata");
         JSONObject connection = envelope.getJSONObject("connection");
-        URL origin = new URL(connection.getString("server_url"));
+        URL origin = new URL(serverURL);
         if (!(origin.getProtocol().equals("http") || origin.getProtocol().equals("https")) ||
             origin.getUserInfo() != null || origin.getQuery() != null || origin.getRef() != null ||
             !(origin.getPath().equals("") || origin.getPath().equals("/"))) throw new IllegalStateException("invalid server origin");

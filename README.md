@@ -19,6 +19,9 @@ P2 implementation includes the [build tool](build_tool/README.md),
 and [locked helper](helper/README.md). The separate formal analyzer uses fixed originals/source snapshots, same-Build OR, strict instruction-line evidence and immutable publication. Capability reports installed helper availability; it is false when configuration or tool identities are missing/invalid. Stage and target-device evidence are tracked separately; cross-Build compiler proofs and MR history are implemented by T11/T12.
 
 Both accepted variants use the same runtime AAR and generic build/analysis path.
+The [runtime console](runtime/README.md#coverage-console) provides an SDK-owned
+detail page, manual server URL override and health/probe/upload diagnostics;
+hosts supply only their Debug navigation entry.
 The explicitly derived, SHA-pinned `jacoco-0.8.16-asm-bounds-v1` core handles
 supported complex class control flow with finite ASM budgets; see the helper
 README for provenance and reproducible verification. No consumer/flavor branch
